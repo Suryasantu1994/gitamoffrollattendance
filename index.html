@@ -643,7 +643,7 @@
       <div class="page" id="page-daily">
         <div class="page-header">
           <div><h1>📅 Daily Attendance</h1><p>Mark attendance for staff</p></div>
-          <button class="btn btn-primary" onclick="saveAttendance()">💾 Save Attendance</button>
+          <button class="btn btn-primary" id="saveAttBtn" onclick="saveAttendance()">💾 Save Attendance</button>
         </div>
         <div class="date-bar">
           <label>📅 Date:</label>
@@ -654,6 +654,7 @@
           <input type="text" id="attSearch" placeholder="🔍 Search name or Emp ID..." oninput="loadDailyAttendance()" style="width:200px;">
           <span id="attSummary" style="margin-left:auto;font-size:12px;color:var(--text-light);font-weight:600;"></span>
         </div>
+        <div id="attMarkedBy" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;"></div>
         <div class="att-grid" id="attGrid"></div>
       </div>
 
@@ -959,6 +960,12 @@ function doLogout() {
 
 const isAdmin=()=>SESSION&&SESSION.role==='admin';
 const myBuilding=()=>SESSION?SESSION.building:null;
+// Non-admin supervisors can submit a building's attendance once per day
+function isAttLocked(d,b){
+  if(isAdmin()||!b) return false;
+  const att=DB.getAtt(d);
+  return DB.staff.some(s=>s.building===b&&att[s.id]!==undefined);
+}
 function accessFilter(arr){
   if(isAdmin()) return arr;
   return arr.filter(s=>s.building===myBuilding());
@@ -1023,7 +1030,7 @@ const KNOWN_BUILDINGS=[
 // Replaces spaces, slashes, and any char Firebase disallows in keys
 function sanitizeFirebaseKey(name){return name.replace(/[^a-zA-Z0-9]/g,'_');}
 
-const STATE={staff:[],att:{},timeLogs:{},requiredStrength:{},ready:false};
+const STATE={staff:[],att:{},timeLogs:{},requiredStrength:{},attMeta:{},ready:false};
 let currentPage='dashboard';
 
 // ── DB ────────────────────────────────────────────────────────
@@ -1041,6 +1048,17 @@ const DB={
     fbdb.ref().update(fbUp).catch(e=>toast('❌ Save failed: '+e.message,true));
     if(!STATE.att[d])STATE.att[d]={};
     Object.assign(STATE.att[d],updates);
+  },
+  getAttMeta(d,b){return (STATE.attMeta[d]||{})[sanitizeFirebaseKey(b)]||null;},
+  setAttMeta(d,b){
+    if(!SESSION) return;
+    const k=sanitizeFirebaseKey(b), prev=this.getAttMeta(d,b), now=new Date().toISOString();
+    let m;
+    if(prev && isAdmin()) m={...prev,editedBy:SESSION.display,editedAt:now};   // admin edit: keep original marker
+    else m={by:SESSION.display,user:SESSION.username,role:SESSION.role,at:now};
+    fbdb.ref(`attMeta/${d}/${k}`).set(m).catch(e=>console.warn('attMeta save failed',e));
+    if(!STATE.attMeta[d])STATE.attMeta[d]={};
+    STATE.attMeta[d][k]=m;
   },
   getTimeLog(d){return STATE.timeLogs[d]||{};},
   setTimeLog(d,updates){
@@ -1117,6 +1135,10 @@ async function initFirebase(){
     fbdb.ref('attendance').on('value',snap=>{
       STATE.att=snap.exists()?snap.val():{};
       if(STATE.ready) refreshPassiveViews();
+    });
+    fbdb.ref('attMeta').on('value',snap=>{
+      STATE.attMeta=snap.exists()?snap.val():{};
+      if(STATE.ready){ refreshPassiveViews(); if(currentPage==='daily') renderAttMarkedBy(); }
     });
     fbdb.ref('timeLogs').on('value',snap=>{
       STATE.timeLogs=snap.exists()?snap.val():{};
@@ -1493,9 +1515,18 @@ function renderBuildingCards(){
         <span style="font-size:11px;">${locked?'':('<span style="color:var(--male)">♂'+bm+'</span> <span style="color:var(--female)">♀'+bf2+'</span>')}</span>
       </div>
       ${shortageHtml}
+      ${locked?'':markedByHtml(b,d)}
     </div>`;
   });
   document.getElementById('buildingCards').innerHTML=html;
+}
+
+function markedByHtml(b,d,full){
+  const m=DB.getAttMeta(d,b);
+  const tm=t=>new Date(t).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
+  if(!m) return `<div style="font-size:10.5px;color:var(--text-light);margin-top:5px;">✍ Not marked yet${full?' (or marked before tracking was added)':''}</div>`;
+  const ed=m.editedBy?` · edited by <strong>${m.editedBy}</strong> ${tm(m.editedAt)}`:'';
+  return `<div style="font-size:10.5px;color:var(--text-mid);margin-top:5px;">✍ Marked by <strong>${m.by}</strong> · ${tm(m.at)}${ed}</div>`;
 }
 
 function selBldgFn(b,d){
@@ -1517,7 +1548,7 @@ function showBldgDetail(b,d){
   document.getElementById('buildingDetailTitle').innerHTML=`🏢 ${b} &nbsp;—&nbsp; ${fmt(d)}`;
   const att=DB.getAtt(d);
   const isToday=d===today();
-  const canEdit=isAdmin()||isToday;
+  const canEdit=isAdmin()||(isToday&&!isAttLocked(d,b));
   const staff=accessFilter(DB.staff).filter(s=>s.building===b&&!isInactive(s));
   let P=0,A=0,WO=0;
   staff.forEach(s=>{const st=att[s.id]||'A';if(st==='P')P++;else if(st==='WO')WO++;else A++;});
@@ -1556,7 +1587,7 @@ function showBldgDetail(b,d){
       </div>
     </div>`:'';
 
-  document.getElementById('bldgShortageBanner').innerHTML=shortageBanner;
+  document.getElementById('bldgShortageBanner').innerHTML=`<div style="margin-bottom:10px;padding:8px 14px;background:var(--gold-light);border-radius:8px;font-size:12.5px;">${markedByHtml(b,d,true).replace('margin-top:5px;','')}</div>`+shortageBanner;
   const shortageStatCard=req>0?`
     <div class="stat-card" style="border-top-color:${isCritical?'var(--shortage)':isWarn?'var(--warn)':'var(--ok)'};">
       <div class="stat-label">${isCritical?'🚨 Shortage':isWarn?'⚠️ Shortage':'✅ Required'}</div>
@@ -1597,12 +1628,14 @@ function saveBldgAttendance(){
   const d=document.getElementById('bldgDate').value||today();
   if(!selBldg) return;
   if(!isAdmin()&&d!==today()){toast('⛔ You can only save attendance for today',true);return;}
+  if(isAttLocked(d,selBldg)){toast('🔒 Attendance already submitted for today. Contact admin to edit.',true);return;}
   const updates={};
   accessFilter(DB.staff).filter(s=>s.building===selBldg&&!isInactive(s)).forEach(s=>{
     const c=document.querySelector(`input[name="batt_${s.id}"]:checked`);
     if(c) updates[s.id]=c.value;
   });
   DB.setAtt(d,updates);
+  DB.setAttMeta(d,selBldg);
   showBldgDetail(selBldg,d);renderBuildingCards();
   toast(`✅ ${selBldg} saved for ${fmt(d)}`);
 }
@@ -1626,12 +1659,26 @@ function renderDaily(){
   loadDailyAttendance();
 }
 
+function renderAttMarkedBy(){
+  const el=document.getElementById('attMarkedBy'); if(!el) return;
+  const d=document.getElementById('attDate').value||today();
+  const bf=document.getElementById('attBldgFilter').value;
+  const bl=bf?[bf]:getBuildings();
+  const tm=t=>new Date(t).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
+  el.innerHTML=bl.map(b=>{
+    const m=DB.getAttMeta(d,b);
+    const txt=m?`<strong>${m.by}</strong> · ${tm(m.at)}${m.editedBy?` · edited by <strong>${m.editedBy}</strong> ${tm(m.editedAt)}`:''}`:'<span style="color:var(--text-light)">Not marked</span>';
+    return `<div style="background:#fff;border-left:3px solid ${m?'var(--present)':'var(--sand-dark)'};border-radius:8px;padding:6px 12px;font-size:11.5px;box-shadow:var(--shadow);"><span style="color:var(--primary);font-weight:700;">🏢 ${b}</span><br>✍ ${txt}</div>`;
+  }).join('');
+}
+
 function loadDailyAttendance(){
   let d=document.getElementById('attDate').value||today();
   if(!isAdmin()&&d!==today()){
     document.getElementById('attDate').value=today();
     d=today();
   }
+  renderAttMarkedBy();
   const bf=document.getElementById('attBldgFilter').value;
   const q=(document.getElementById('attSearch')?.value||'').toLowerCase();
   const att=DB.getAtt(d);
@@ -1672,6 +1719,10 @@ function loadDailyAttendance(){
     </div>`;
   }).join('');
   document.getElementById('attGrid').innerHTML=html;
+  const locked=isAttLocked(d,myBuilding());
+  document.querySelectorAll('#attGrid input').forEach(i=>i.disabled=locked);
+  const sb=document.getElementById('saveAttBtn');
+  if(sb){sb.disabled=locked;sb.textContent=locked?'🔒 Submitted for today':'💾 Save Attendance';}
   document.getElementById('attSummary').textContent=
     `✅ P:${P}  🔵 HD:${HD}  ❌ A:${A}  🔵 WO:${WO}  🟠 L:${L}  🔴 LFT:${LFT}  Total:${staff.length}`;
 }
@@ -1717,6 +1768,7 @@ function saveInlineTime(sid,d,val){
 function saveAttendance(){
   const d=document.getElementById('attDate').value||today();
   if(!isAdmin()&&d!==today()){toast('⛔ You can only save attendance for today',true);return;}
+  if(isAttLocked(d,myBuilding())){toast('🔒 Attendance already submitted for today. Contact admin to edit.',true);loadDailyAttendance();return;}
   const bf=document.getElementById('attBldgFilter').value;
   let vis=accessFilter(DB.staff).filter(s=>!isInactive(s)||s.leavingDate===d);
   if(bf) vis=vis.filter(s=>s.building===bf);
@@ -1744,6 +1796,8 @@ function saveAttendance(){
     }
   });
   DB.setAtt(d,updates);
+  new Set(vis.filter(s=>updates[s.id]!==undefined).map(s=>s.building)).forEach(b=>DB.setAttMeta(d,b));
+  renderAttMarkedBy();
   if(Object.keys(timeUpdates).length) DB.setTimeLog(d,timeUpdates);
 
   // Update staff records for anyone marked LFT
