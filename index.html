@@ -960,11 +960,9 @@ function doLogout() {
 
 const isAdmin=()=>SESSION&&SESSION.role==='admin';
 const myBuilding=()=>SESSION?SESSION.building:null;
-// Non-admin supervisors can submit a building's attendance once per day
+// Once-per-day submission limit removed: supervisors can re-save attendance any number of times for today
 function isAttLocked(d,b){
-  if(isAdmin()||!b) return false;
-  const att=DB.getAtt(d);
-  return DB.staff.some(s=>s.building===b&&att[s.id]!==undefined);
+  return false;
 }
 function accessFilter(arr){
   if(isAdmin()) return arr;
