@@ -1841,7 +1841,7 @@ function renderMonthly(){
   const days=getDays(month);
   // Include active staff + staff who left/resigned during this month
   let staff=accessFilter(DB.staff).filter(s=>
-    !isInactive(s)||(s.leavingDate&&s.leavingDate.startsWith(month))
+    !isInactive(s)||(s.leavingDate&&s.leavingDate.slice(0,7)>=month)
   );
   if(bf) staff=staff.filter(s=>s.building===bf);
   document.getElementById('monthlyTitle').textContent=
@@ -1856,7 +1856,7 @@ function renderMonthly(){
   const dayActiveStaff=Array(days).fill(0); // track staff eligible each day
   const rows=staff.map(s=>{
     let P=0,A=0,WO=0,L=0,HD=0,LFT=0,cells='';
-    const leftThisMonth=s.status==='Left'&&s.leavingDate&&s.leavingDate.startsWith(month);
+    const leftThisMonth=isInactive(s)&&s.leavingDate&&s.leavingDate.startsWith(month);
     for(let i=1;i<=days;i++){
       const dd=`${month}-${String(i).padStart(2,'0')}`;
       // Days after leaving date: show dim dash, don't count
@@ -1927,7 +1927,7 @@ function renderMonthly(){
   </tr>`:''
   let totalP=0,totalA=0,totalWO=0,totalL=0,totalHD=0;
   staff.forEach(s=>{
-    const leftThisMonth=s.status==='Left'&&s.leavingDate&&s.leavingDate.startsWith(month);
+    const leftThisMonth=isInactive(s)&&s.leavingDate&&s.leavingDate.startsWith(month);
     for(let i=1;i<=days;i++){
       const dd=`${month}-${String(i).padStart(2,'0')}`;
       if(leftThisMonth&&dd>s.leavingDate) continue;
@@ -1969,7 +1969,7 @@ function renderMonthly(){
 function beforeJoin(s,dd){return !!(s.joiningDate&&dd<s.joiningDate);}
 function effDays(s,month,days){
   const st=(s.joiningDate&&s.joiningDate.startsWith(month))?parseInt(s.joiningDate.slice(8,10),10):1;
-  const en=(s.status==='Left'&&s.leavingDate&&s.leavingDate.startsWith(month))?parseInt(s.leavingDate.slice(8,10),10):days;
+  const en=(isInactive(s)&&s.leavingDate&&s.leavingDate.startsWith(month))?parseInt(s.leavingDate.slice(8,10),10):days;
   return Math.max(1,en-st+1);
 }
 // ── EXCEL EXPORT ──────────────────────────────────────────────
@@ -1979,7 +1979,7 @@ function exportExcel(){
   const days=getDays(month);
   // Mirror monthly report: include active + left this month
   let staff=accessFilter(DB.staff).filter(s=>
-    !isInactive(s)||(s.leavingDate&&s.leavingDate.startsWith(month))
+    !isInactive(s)||(s.leavingDate&&s.leavingDate.slice(0,7)>=month)
   );
   if(bf) staff=staff.filter(s=>s.building===bf);
   const mn=new Date(month+'-01').toLocaleString('en',{month:'long',year:'numeric'});
@@ -1990,7 +1990,7 @@ function exportExcel(){
     ['Emp ID','Name','Designation','Building','Gender','Status',...Array.from({length:days},(_,i)=>i+1),'Present','Absent','Week Off','Half Day','Leave','Left Day','Total (P+W+HD)','% (P+WO+HD)','Rating']];
   staff.forEach(s=>{
     let P=0,A=0,WO=0,L=0,HD=0,LFT=0;
-    const leftThisMonth=s.status==='Left'&&s.leavingDate&&s.leavingDate.startsWith(month);
+    const leftThisMonth=isInactive(s)&&s.leavingDate&&s.leavingDate.startsWith(month);
     const row=[s.empId,s.name,s.desig,s.building,s.gender==='M'?'Male':'Female',
                leftThisMonth?`Left ${s.leavingDate}`:'Active'];
     for(let i=1;i<=days;i++){
@@ -2010,7 +2010,7 @@ function exportExcel(){
   // Man-days total row
   let totP=0,totA=0,totWO=0,totL=0,totHD=0;
   let totDays=0;
-  staff.forEach(s=>{const lt=s.status==='Left'&&s.leavingDate&&s.leavingDate.startsWith(month);for(let i=1;i<=days;i++){const dd=`${month}-${String(i).padStart(2,'0')}`;if(beforeJoin(s,dd)||(lt&&dd>s.leavingDate))continue;totDays++;const st=DB.getAtt(dd)[s.id]||'A';if(st==='P')totP++;else if(st==='WO')totWO++;else if(st==='L')totL++;else if(st==='HD')totHD++;else totA++;}});
+  staff.forEach(s=>{const lt=isInactive(s)&&s.leavingDate&&s.leavingDate.startsWith(month);for(let i=1;i<=days;i++){const dd=`${month}-${String(i).padStart(2,'0')}`;if(beforeJoin(s,dd)||(lt&&dd>s.leavingDate))continue;totDays++;const st=DB.getAtt(dd)[s.id]||'A';if(st==='P')totP++;else if(st==='WO')totWO++;else if(st==='L')totL++;else if(st==='HD')totHD++;else totA++;}});
   const blankCols=Array(days+3).fill('');
   hdr.push([]);
   hdr.push(['','TOTAL MAN-DAYS PRESENT','','','',...blankCols,totP,totA,totWO,totHD,totL,totP+totWO+totHD,totDays?((totP+totWO+totHD)/totDays*100).toFixed(1)+'%':'0%','']);
